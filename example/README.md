@@ -52,6 +52,8 @@ status:
 | `composition-ec2-security-groups.yaml` | DescribeSecurityGroups | EC2 | `status.securityGroups` |
 | `composition-ec2-security-group-rules.yaml` | DescribeSecurityGroupRules | EC2 | `status.securityGroupRules` |
 | `composition-service-quotas.yaml` | ListServiceQuotas | Service Quotas | `status.ec2Quotas` |
+| `composition-kms-key.yaml` | DescribeKey | KMS | `status.kmsKey` |
+| `composition-acm-certificates.yaml` | ListCertificates | ACM | `context.certificates` |
 | `composition-cloudcontrol-vpcs.yaml` | ListResources | Cloud Control | `status.prodVpcs` |
 | `composition-cloudcontrol-ids.yaml` | ListResources (`hydrate=false`) | Cloud Control | `status.vpcIds` |
 | `composition-tagging-subnets.yaml` | GetResources | Resource Groups Tagging API | `context.subnets` |

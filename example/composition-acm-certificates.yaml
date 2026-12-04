@@ -1,0 +1,31 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: function-aws-query-acm-certificates
+spec:
+  compositeTypeRef:
+    apiVersion: example.io/v1alpha1
+    kind: XAccount
+  mode: Pipeline
+  pipeline:
+  # The ISSUED wildcard certificate for an ALB listener. The domainName match is
+  # exact and client-side; results are newest notAfter first, so a later step
+  # takes [0].certificateArn from context.certificates.
+  - step: wildcard-certificate
+    functionRef:
+      name: function-aws-query
+    input:
+      apiVersion: aws.fn.crossplane.io/v1beta1
+      kind: Input
+      queryType: ListCertificates
+      region: eu-central-1
+      filters:
+      - name: domainName
+        values: ["*.example.com"]
+      target: context.certificates
+    credentials:
+    - name: aws-creds
+      source: Secret
+      secretRef:
+        namespace: crossplane-system
+        name: aws-creds
