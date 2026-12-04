@@ -970,9 +970,10 @@ const (
 
 	// Page 1 holds the oldest wildcard certificate and one for another domain;
 	// page 2 holds its renewal (newer notAfter) and an apex certificate whose
-	// notAfter ties with the oldest one, so the ARN tie-break is exercised.
+	// notAfter ties with the oldest one but whose ARN sorts lower, so only the
+	// ARN tie-break puts it first.
 	certificatesPage1 = `{"NextToken":"tok","CertificateSummaryList":[` +
-		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/a","DomainName":"*.example.com",` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/e","DomainName":"*.example.com",` +
 		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":true,"NotBefore":1700000000,"NotAfter":1730000000},` +
 		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/b","DomainName":"api.example.org",` +
 		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1740000000}]}`
@@ -1043,8 +1044,8 @@ func TestListCertificates(t *testing.T) {
 	}
 	want := []any{
 		cert("c", "*.example.com", "AMAZON_ISSUED", "EC-prime256v1", false, "2024-07-03T09:46:40Z", "2025-06-15T15:06:40Z"),
-		cert("a", "*.example.com", "AMAZON_ISSUED", "RSA-2048", true, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
 		cert("d", "example.com", "IMPORTED", "RSA-2048", false, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
+		cert("e", "*.example.com", "AMAZON_ISSUED", "RSA-2048", true, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("-want +got:\n%s", diff)
@@ -1096,7 +1097,7 @@ func TestListCertificatesRequest(t *testing.T) {
 // TestListCertificatesRejectsUnknownFilter: domainName is the only filter, so
 // any other name (e.g. the EC2-style "domain-name") is fatal, not ignored.
 func TestListCertificatesRejectsUnknownFilter(t *testing.T) {
-	stub := jsonStub(certificatesPage1)
+	stub := jsonStub(`{"CertificateSummaryList":[]}`)
 	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domain-name", Values: []string{"*.example.com"}}}}
 	_, err := newQuery().listCertificates(context.Background(), stubCfg(stub), in)
 	if err == nil || !strings.Contains(err.Error(), `"domain-name"`) {
