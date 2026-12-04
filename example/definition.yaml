@@ -92,7 +92,10 @@ spec:
                 items:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
-              # GetCallerIdentity returns one object, not a list.
+              # GetCallerIdentity and DescribeKey return one object, not a list.
               callerIdentity:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+              kmsKey:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true

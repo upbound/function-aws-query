@@ -1,0 +1,32 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: function-aws-query-kms-key
+spec:
+  compositeTypeRef:
+    apiVersion: example.io/v1alpha1
+    kind: XAccount
+  mode: Pipeline
+  pipeline:
+  # The key ARN behind a well-known alias, e.g. for EKS secrets encryption or EBS
+  # volumes. KMS resolves the alias server-side; a key ID, key ARN or alias ARN
+  # work as keyId too. skipQueryWhenTargetHasData makes it resolve-once: a later
+  # alias repoint does not change status.kmsKey.
+  - step: kms-key-by-alias
+    functionRef:
+      name: function-aws-query
+    input:
+      apiVersion: aws.fn.crossplane.io/v1beta1
+      kind: Input
+      queryType: DescribeKey
+      region: eu-central-1
+      parameters:
+        keyId: alias/platform/eks
+      target: status.kmsKey
+      skipQueryWhenTargetHasData: true
+    credentials:
+    - name: aws-creds
+      source: Secret
+      secretRef:
+        namespace: crossplane-system
+        name: aws-creds

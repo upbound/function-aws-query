@@ -13,10 +13,10 @@ metadata:
       exposes the results as structured data to downstream composition steps
       (go-templating, patch-and-transform, etc.). It supports service-metadata
       queries (caller identity, regions, availability zones, AMI lookups, service
-      quotas) and generic existing-resource discovery (AWS Cloud Control
-      ListResources, the Resource Groups Tagging API GetResources, and direct
-      EC2 describes for route tables, subnets, security groups and security
-      group rules).
+      quotas, KMS keys by alias, ACM certificates by domain) and generic
+      existing-resource discovery (AWS Cloud Control ListResources, the Resource
+      Groups Tagging API GetResources, and direct EC2 describes for route
+      tables, subnets, security groups and security group rules).
 
       Authentication mirrors the Official AWS Provider: the credentials secret is
       a shared-credentials INI compatible with provider-upjet-aws, and the
