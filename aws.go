@@ -1,21 +1,26 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	"github.com/aws/aws-sdk-go-v2/service/acm"
+	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudcontrol"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi"
 	rgttypes "github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi/types"
 	"github.com/aws/aws-sdk-go-v2/service/servicequotas"
@@ -63,6 +68,8 @@ func (q *AWSQuery) registry() map[string]handler {
 		"DescribeSecurityGroupRules": q.describeSecurityGroupRules,
 		"ListServiceQuotas":          q.listServiceQuotas,
 		"GetServiceQuota":            q.getServiceQuota,
+		"DescribeKey":                q.describeKey,
+		"ListCertificates":           q.listCertificates,
 		"ListResources":              q.listResources,
 		"GetResources":               q.getResources,
 	}
@@ -616,6 +623,130 @@ func quotaToMap(quota sqtypes.ServiceQuota) map[string]any {
 	return m
 }
 
+// describeKey resolves a KMS key by key ID, key ARN, alias name or alias ARN
+// (KMS accepts all four as KeyId) to its metadata, notably the key ARN.
+func (q *AWSQuery) describeKey(ctx context.Context, cfg aws.Config, in *v1beta1.Input) (any, error) {
+	if cfg.Region == "" {
+		return nil, errRegionRequired("DescribeKey")
+	}
+	if len(in.Filters) > 0 {
+		return nil, errors.New("DescribeKey does not support filters; it resolves exactly the key named by parameters.keyId")
+	}
+	keyID := strings.TrimSpace(in.Parameters["keyId"])
+	if keyID == "" {
+		return nil, errors.New("DescribeKey requires parameters.keyId (a key ID, key ARN, alias name such as \"alias/platform/eks\", or alias ARN)")
+	}
+	out, err := kms.NewFromConfig(cfg).DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(keyID)})
+	if err != nil {
+		return nil, errors.Wrapf(err, "DescribeKey %s failed", keyID)
+	}
+	if out.KeyMetadata == nil {
+		return map[string]any{}, nil
+	}
+	k := out.KeyMetadata
+	return map[string]any{
+		"keyId":        aws.ToString(k.KeyId),
+		"arn":          aws.ToString(k.Arn),
+		"keyState":     string(k.KeyState),
+		"enabled":      k.Enabled,
+		"keyManager":   string(k.KeyManager),
+		"keyUsage":     string(k.KeyUsage),
+		"keySpec":      string(k.KeySpec),
+		"description":  aws.ToString(k.Description),
+		"creationDate": rfc3339(k.CreationDate),
+	}, nil
+}
+
+// listCertificates lists ACM certificates (paginated), narrowed to exact domain
+// names client-side: ListCertificates has no domain filter, Cloud Control does
+// not model certificates, and the Tagging API returns no domain. The filter is
+// required for the same reason as in ec2Client: without it (or with a
+// filtersRef that resolves to []) every certificate in the region is paged
+// into the target on every reconcile.
+func (q *AWSQuery) listCertificates(ctx context.Context, cfg aws.Config, in *v1beta1.Input) (any, error) {
+	if cfg.Region == "" {
+		return nil, errRegionRequired("ListCertificates")
+	}
+	if len(in.Filters) == 0 {
+		return nil, errors.New("ListCertificates requires a domainName filter to avoid an unbounded region-wide read")
+	}
+	for _, f := range in.Filters {
+		if f.Name != "domainName" {
+			return nil, errors.Errorf("ListCertificates supports only the domainName filter, got %q", f.Name)
+		}
+	}
+	// Validate enum parameters up front: ACM's ValidationException does not
+	// name the valid values, and the keyTypes input form (RSA_2048) differs
+	// from the keyAlgorithm output form (RSA-2048), so a value copied from
+	// status would otherwise fail opaquely.
+	statuses := []acmtypes.CertificateStatus{acmtypes.CertificateStatusIssued}
+	if v := csv(in.Parameters["statuses"]); len(v) > 0 {
+		var err error
+		if statuses, err = validEnums("ListCertificates", "statuses", v, acmtypes.CertificateStatus("").Values()); err != nil {
+			return nil, err
+		}
+	}
+	// ACM's default returns only RSA_1024/RSA_2048 certificates, which would
+	// silently hide an EC or RSA_4096 certificate for the domain.
+	keyTypes := acmtypes.KeyAlgorithm("").Values()
+	if v := csv(in.Parameters["keyTypes"]); len(v) > 0 {
+		var err error
+		if keyTypes, err = validEnums("ListCertificates", "keyTypes", v, keyTypes); err != nil {
+			return nil, err
+		}
+	}
+	p := acm.NewListCertificatesPaginator(acm.NewFromConfig(cfg), &acm.ListCertificatesInput{
+		CertificateStatuses: statuses,
+		Includes:            &acmtypes.Filters{KeyTypes: keyTypes},
+	})
+	var certs []acmtypes.CertificateSummary
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, errors.Wrap(err, "ListCertificates failed")
+		}
+		// Filter while paging so only the matches are kept and sorted.
+		for _, c := range page.CertificateSummaryList {
+			if matchesDomain(aws.ToString(c.DomainName), in.Filters) {
+				certs = append(certs, c)
+			}
+		}
+	}
+	// Newest notAfter first, so mid-rotation [0] is the certificate to use; the
+	// ARN tie-break keeps the output stable across reconciles.
+	slices.SortFunc(certs, func(a, b acmtypes.CertificateSummary) int {
+		return cmp.Or(aws.ToTime(b.NotAfter).Compare(aws.ToTime(a.NotAfter)),
+			strings.Compare(aws.ToString(a.CertificateArn), aws.ToString(b.CertificateArn)))
+	})
+	res := make([]any, 0, len(certs))
+	for _, c := range certs {
+		res = append(res, map[string]any{
+			"certificateArn": aws.ToString(c.CertificateArn),
+			"domainName":     aws.ToString(c.DomainName),
+			"status":         string(c.Status),
+			"type":           string(c.Type),
+			"keyAlgorithm":   string(c.KeyAlgorithm),
+			"inUse":          aws.ToBool(c.InUse),
+			"notBefore":      rfc3339(c.NotBefore),
+			"notAfter":       rfc3339(c.NotAfter),
+		})
+	}
+	return res, nil
+}
+
+// matchesDomain reports whether name matches every domainName filter (values
+// OR'd). DNS names are case-insensitive and an imported certificate keeps its
+// CN's casing, so the comparison folds case and ignores a trailing dot.
+func matchesDomain(name string, filters []v1beta1.Filter) bool {
+	norm := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), ".") }
+	for _, f := range filters {
+		if !slices.ContainsFunc(f.Values, func(v string) bool { return norm(v) == norm(name) }) {
+			return false
+		}
+	}
+	return true
+}
+
 // listResources lists resources of a CloudFormation-modeled type (Cloud Control,
 // paginated) and applies client-side filters. ListResources itself returns only
 // the primary identifier (plus a thin subset of properties) for most types, so
@@ -797,6 +928,28 @@ func ec2TagsToMap(tags []ec2types.Tag) map[string]any {
 		out[aws.ToString(t.Key)] = aws.ToString(t.Value)
 	}
 	return out
+}
+
+// rfc3339 formats an optional AWS timestamp; an absent one is "", not year 1.
+func rfc3339(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+// validEnums converts values to T, failing on any value not in valid so the
+// caller gets the list of accepted values instead of an opaque AWS
+// ValidationException.
+func validEnums[T ~string](queryType, param string, values []string, valid []T) ([]T, error) {
+	out := make([]T, 0, len(values))
+	for _, v := range values {
+		if !slices.Contains(valid, T(v)) {
+			return nil, errors.Errorf("%s: unsupported %s value %q (valid: %v)", queryType, param, v, valid)
+		}
+		out = append(out, T(v))
+	}
+	return out, nil
 }
 
 // putInt32 sets key only when v is set, so an absent value is not a real zero.

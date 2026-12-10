@@ -13,7 +13,7 @@ existing resources by tag. It is the AWS analog of
 Each composition pipeline step supplies an `Input` selecting a `queryType`. The
 result is written to `target` (`status.<field>` or `context.<field>`).
 
-**Service-metadata** (direct EC2/STS/Service Quotas calls — no account setup):
+**Service-metadata** (direct EC2/STS/Service Quotas/KMS/ACM calls — no account setup):
 
 | `queryType` | Returns |
 |---|---|
@@ -27,6 +27,8 @@ result is written to `target` (`status.<field>` or `context.<field>`).
 | `DescribeSecurityGroupRules` | `[{securityGroupRuleId, securityGroupRuleArn, groupId, groupOwnerId, isEgress, ipProtocol, fromPort, toPort, cidrIpv4, cidrIpv6, prefixListId, referencedGroupId, referencedGroupUserId, referencedGroupVpcId, description, tags{}}]`. `filters` **required**: `group-id`, `security-group-rule-id`, `tag:<key>` - this operation does **not** accept `vpc-id`; AWS errors on it only where the region holds rules, and returns `[]` otherwise. |
 | `ListServiceQuotas` | `[{quotaCode, quotaName, value, unit, adjustable, globalQuota}]` (all quotas for a `serviceCode`) |
 | `GetServiceQuota` | `{quotaCode, quotaName, value, unit, adjustable, globalQuota}` (a single quota; needs `serviceCode`+`quotaCode`) |
+| `DescribeKey` | `{keyId, arn, keyState, enabled, keyManager, keyUsage, keySpec, description, creationDate}` for one KMS key. `parameters.keyId` **required**: a key ID, key ARN, alias name (`alias/platform/eks`) or alias ARN; a key or alias ARN must be in the configured `region`. No `filters`. On a predefined `alias/aws/<service>` alias with no key behind it yet, KMS *creates* that AWS managed key. Errors, including `NotFoundException` for a missing alias, are fatal by design: a missing key fails the pipeline rather than yielding `{}`, which would silently skip a downstream patch (e.g. render a cluster without its encryption config). |
+| `ListCertificates` | `[{certificateArn, domainName, status, type, keyAlgorithm, inUse, notBefore, notAfter}]` (ACM), newest `notAfter` first, so `[0]` is the certificate to use mid-rotation. `filters` **required**: only `domainName`, an exact, case-insensitive client-side match (values OR'd, trailing dot ignored). `parameters.statuses` (csv, default `ISSUED`); `parameters.keyTypes` (csv, default all key types - ACM's own default returns only `RSA_1024`/`RSA_2048`). Both are checked against ACM's values before the call; note `keyTypes` takes the input form `RSA_2048`, while the returned `keyAlgorithm` is `RSA-2048`. With `queryIntervalMinutes` on a `status.*` target, an empty result becomes `[{lastQueryTime}]`, so `[0]` is then the marker, not a certificate - check for `certificateArn`; with `skipQueryWhenTargetHasData` as well, that list is never refreshed. |
 
 **Existing-resource inventory** (generic, no Config/Resource-Explorer setup):
 
@@ -68,6 +70,22 @@ result is written to `target` (`status.<field>` or `context.<field>`).
   gives you the groups, then `DescribeSecurityGroupRules` filtered by those
   `group-id`s gives you their rules, since that second operation cannot filter
   by VPC.
+- **`DescribeKey` / `ListCertificates`** - to resolve a KMS key ARN from an
+  alias, or the ACM certificate for a domain. Needs `kms:DescribeKey` and
+  `acm:ListCertificates` respectively. Cloud Control's `AWS::KMS::Alias` lists
+  every alias in the account and returns a key ID, not an ARN; ACM certificates
+  are not in Cloud Control, and the Tagging API returns no domain names.
+  `domainName` matches the certificate's primary domain exactly, ignoring case
+  and a trailing dot (a wildcard certificate is `*.example.com`), not its other
+  subject alternative names.
+  Both follow AWS on every reconcile. For resolve-once semantics use a
+  `status.*` target with `skipQueryWhenTargetHasData: true`: then a later alias
+  repoint or a newer certificate does not change an already-resolved value.
+  This holds only if no earlier pipeline step writes the desired XR status
+  (e.g. a patch-and-transform patch to XR status): the function then reads that
+  status instead of the observed one, misses the resolved value and queries
+  again on every reconcile. Earlier function-aws-query steps are fine, as they
+  carry the observed status forward.
 
 Rule of thumb: *IDs by tag →* `GetResources`; *attributes / full inventory of a
 type →* `ListResources`; *EC2 identifiers CloudFormation does not model, or an
@@ -96,6 +114,8 @@ filters:                                # or filtersRef: <path> (status./context
 parameters:                             # or parametersRef: <path>; scalar args per queryType:
   # allRegions, allAvailabilityZones (bool); owners, imageIds (csv)        [EC2]
   # serviceCode, quotaCode                                                 [Service Quotas]
+  # keyId                                                                  [KMS]
+  # statuses, keyTypes (csv)                                               [ACM]
   # typeName, resourceModel, roleArn, hydrate (default true)               [Cloud Control]
   # resourceTypeFilters (csv)                                              [Tagging API]
   typeName: "AWS::EC2::VPC"

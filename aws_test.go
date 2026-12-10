@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
 	"github.com/aws/smithy-go/encoding/cbor"
@@ -791,9 +792,10 @@ func TestEc2RouteTablesPaginates(t *testing.T) {
 }
 
 // Isolates the region guard: the shared guards table only asserts err != nil,
-// which the SDK's endpoint-resolution error satisfies on its own.
+// which the SDK's endpoint-resolution error satisfies on its own. DescribeKey
+// and ListCertificates share the guard; it runs before their own validation.
 func TestEc2RegionGuard(t *testing.T) {
-	for _, queryType := range ec2QueryTypes {
+	for _, queryType := range append([]string{"DescribeKey", "ListCertificates"}, ec2QueryTypes...) {
 		t.Run(queryType, func(t *testing.T) {
 			h := newQuery().registry()[queryType]
 			_, err := h(context.Background(), aws.Config{}, ec2Input(queryType))
@@ -956,6 +958,288 @@ func TestPutInt32(t *testing.T) {
 	putInt32(m, "unset", nil)
 	if diff := cmp.Diff(map[string]any{"set": int64(7)}, m); diff != "" {
 		t.Errorf("-want +got:\n%s", diff)
+	}
+}
+
+// --- KMS and ACM ------------------------------------------------------------
+
+const (
+	describeKeyBody = `{"KeyMetadata":{"AWSAccountId":"123456789012","KeyId":"1234abcd-12ab-34cd-56ef-1234567890ab",` +
+		`"Arn":"arn:aws:kms:eu-central-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab",` +
+		`"CreationDate":1700000000,"Enabled":true,"Description":"EKS secrets","KeyUsage":"ENCRYPT_DECRYPT",` +
+		`"KeyState":"Enabled","Origin":"AWS_KMS","KeyManager":"CUSTOMER","KeySpec":"SYMMETRIC_DEFAULT"}}`
+
+	// Page 1 holds the oldest wildcard certificate and one for another domain;
+	// page 2 holds its renewal (newer notAfter) and an apex certificate whose
+	// notAfter ties with the oldest one but whose ARN sorts lower, so only the
+	// ARN tie-break puts it first.
+	certificatesPage1 = `{"NextToken":"tok","CertificateSummaryList":[` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/e","DomainName":"*.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":true,"NotBefore":1700000000,"NotAfter":1730000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/b","DomainName":"api.example.org",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1740000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/a","DomainName":"*.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1690000000,"NotAfter":1720000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/f","DomainName":"api.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1760000000}]}`
+	certificatesPage2 = `{"CertificateSummaryList":[` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/d","DomainName":"example.com",` +
+		`"Status":"ISSUED","Type":"IMPORTED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1730000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/c","DomainName":"*.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"EC-prime256v1","InUse":false,"NotBefore":1720000000,"NotAfter":1750000000}]}`
+)
+
+func jsonStub(bodies ...string) *respStub {
+	return &respStub{bodies: bodies, contentType: "application/x-amz-json-1.1"}
+}
+
+// TestDescribeKey resolves an alias name to the key's metadata, notably its ARN.
+// The keyId is trimmed, as a parametersRef to a ConfigMap value can carry a
+// trailing newline.
+func TestDescribeKey(t *testing.T) {
+	stub := jsonStub(describeKeyBody)
+	in := &v1beta1.Input{Parameters: map[string]string{"keyId": " alias/platform/eks\n"}}
+	got, err := newQuery().registry()["DescribeKey"](context.Background(), stubCfg(stub), in)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := map[string]any{
+		"keyId":    "1234abcd-12ab-34cd-56ef-1234567890ab",
+		"arn":      "arn:aws:kms:eu-central-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab",
+		"keyState": "Enabled", "enabled": true, "keyManager": "CUSTOMER", "keyUsage": "ENCRYPT_DECRYPT",
+		"keySpec": "SYMMETRIC_DEFAULT", "description": "EKS secrets", "creationDate": "2023-11-14T22:13:20Z",
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("-want +got:\n%s", diff)
+	}
+	if len(stub.requests) != 1 || !strings.Contains(stub.requests[0], `"KeyId":"alias/platform/eks"`) {
+		t.Errorf("alias not sent as KeyId: %v", stub.requests)
+	}
+}
+
+// TestDescribeKeyRequiresKeyID: without a keyId there is nothing to describe,
+// so a missing or empty one is fatal and names the parameter.
+func TestDescribeKeyRequiresKeyID(t *testing.T) {
+	for name, params := range map[string]map[string]string{"Missing": nil, "Empty": {"keyId": ""}, "Blank": {"keyId": " \n"}} {
+		t.Run(name, func(t *testing.T) {
+			stub := jsonStub(describeKeyBody)
+			_, err := newQuery().describeKey(context.Background(), stubCfg(stub), &v1beta1.Input{Parameters: params})
+			if err == nil || !strings.Contains(err.Error(), "parameters.keyId") {
+				t.Errorf("expected an error naming parameters.keyId, got: %v", err)
+			}
+			if len(stub.requests) != 0 {
+				t.Errorf("expected no AWS call, got %d", len(stub.requests))
+			}
+		})
+	}
+}
+
+// TestListCertificates reads every page, keeps only exact domainName matches
+// (values OR'd, case-insensitive, trailing dot ignored), and sorts newest
+// notAfter first, ties by ARN. The oldest match (a) sorts first by ARN and
+// api.example.com is a non-match under *.example.com, so an ARN-only sort or a
+// suffix/wildcard match fails.
+func TestListCertificates(t *testing.T) {
+	stub := jsonStub(certificatesPage1, certificatesPage2)
+	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"*.Example.COM", "example.com."}}}}
+	got, err := newQuery().registry()["ListCertificates"](context.Background(), stubCfg(stub), in)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	cert := func(id, domain, typ, alg string, inUse bool, notBefore, notAfter string) map[string]any {
+		return map[string]any{
+			"certificateArn": "arn:aws:acm:eu-central-1:123456789012:certificate/" + id, "domainName": domain,
+			"status": "ISSUED", "type": typ, "keyAlgorithm": alg, "inUse": inUse, "notBefore": notBefore, "notAfter": notAfter,
+		}
+	}
+	want := []any{
+		cert("c", "*.example.com", "AMAZON_ISSUED", "EC-prime256v1", false, "2024-07-03T09:46:40Z", "2025-06-15T15:06:40Z"),
+		cert("d", "example.com", "IMPORTED", "RSA-2048", false, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
+		cert("e", "*.example.com", "AMAZON_ISSUED", "RSA-2048", true, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
+		cert("a", "*.example.com", "AMAZON_ISSUED", "RSA-2048", false, "2023-07-22T04:26:40Z", "2024-07-03T09:46:40Z"),
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("-want +got:\n%s", diff)
+	}
+	if len(stub.requests) != 2 || !strings.Contains(stub.requests[1], `"NextToken":"tok"`) {
+		t.Errorf("expected a second request carrying NextToken, got: %v", stub.requests)
+	}
+}
+
+// TestListCertificatesRequest pins what goes server-side: ISSUED and every key
+// type by default (ACM's own default silently drops all but RSA_1024/RSA_2048),
+// narrowed by parameters.statuses / parameters.keyTypes.
+func TestListCertificatesRequest(t *testing.T) {
+	// Derived from the SDK enum, which may grow: the point is that every key
+	// type is sent, not ACM's RSA-only default.
+	keyTypes := acmtypes.KeyAlgorithm("").Values()
+	allKeyTypes := make([]any, 0, len(keyTypes))
+	for _, k := range keyTypes {
+		allKeyTypes = append(allKeyTypes, string(k))
+	}
+	cases := map[string]struct {
+		params map[string]string
+		want   map[string]any
+	}{
+		"Defaults": {want: map[string]any{
+			"CertificateStatuses": []any{"ISSUED"}, "Includes": map[string]any{"keyTypes": allKeyTypes},
+		}},
+		"Narrowed": {
+			params: map[string]string{"statuses": "ISSUED, PENDING_VALIDATION", "keyTypes": "EC_prime256v1"},
+			want: map[string]any{
+				"CertificateStatuses": []any{"ISSUED", "PENDING_VALIDATION"}, "Includes": map[string]any{"keyTypes": []any{"EC_prime256v1"}},
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := jsonStub(`{"CertificateSummaryList":[]}`)
+			if _, err := newQuery().listCertificates(context.Background(), stubCfg(stub), &v1beta1.Input{Parameters: tc.params, Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(stub.requests) != 1 {
+				t.Fatalf("expected 1 request, got %d", len(stub.requests))
+			}
+			got := map[string]any{}
+			if err := json.Unmarshal([]byte(stub.requests[0]), &got); err != nil {
+				t.Fatalf("request is not JSON: %v", err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("-want +got:\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestListCertificatesRejectsUnknownFilter: domainName is the only filter, so
+// any other name (e.g. the EC2-style "domain-name") is fatal, not ignored.
+func TestListCertificatesRejectsUnknownFilter(t *testing.T) {
+	stub := jsonStub(`{"CertificateSummaryList":[]}`)
+	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domain-name", Values: []string{"*.example.com"}}}}
+	_, err := newQuery().listCertificates(context.Background(), stubCfg(stub), in)
+	if err == nil || !strings.Contains(err.Error(), `"domain-name"`) {
+		t.Errorf("expected an error naming the unsupported filter, got: %v", err)
+	}
+	if len(stub.requests) != 0 {
+		t.Errorf("expected no AWS call, got %d", len(stub.requests))
+	}
+}
+
+// TestKMSACMRejectInput: input that would silently widen or skew the query is
+// fatal before any AWS call - DescribeKey takes no filters, ListCertificates
+// needs a domainName filter and only statuses and key types ACM knows.
+func TestKMSACMRejectInput(t *testing.T) {
+	domain := []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}
+	cases := map[string]struct {
+		queryType string
+		in        *v1beta1.Input
+		want      string
+	}{
+		"DescribeKeyFilters": {queryType: "DescribeKey", in: &v1beta1.Input{
+			Parameters: map[string]string{"keyId": "alias/platform/eks"},
+			Filters:    []v1beta1.Filter{{Name: "keyState", Values: []string{"Enabled"}}},
+		}, want: "does not support filters"},
+		"ListCertificatesNoFilter":    {queryType: "ListCertificates", in: &v1beta1.Input{}, want: "requires a domainName filter"},
+		"ListCertificatesEmptyFilter": {queryType: "ListCertificates", in: &v1beta1.Input{Filters: []v1beta1.Filter{}}, want: "requires a domainName filter"},
+		"ListCertificatesKeyType": {queryType: "ListCertificates", in: &v1beta1.Input{
+			Parameters: map[string]string{"keyTypes": "RSA-2048"}, Filters: domain,
+		}, want: `"RSA-2048"`},
+		"ListCertificatesStatus": {queryType: "ListCertificates", in: &v1beta1.Input{
+			Parameters: map[string]string{"statuses": "ISSUED,issued"}, Filters: domain,
+		}, want: `"issued"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := jsonStub(describeKeyBody)
+			_, err := newQuery().registry()[tc.queryType](context.Background(), stubCfg(stub), tc.in)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("expected an error containing %q, got: %v", tc.want, err)
+			}
+			if len(stub.requests) != 0 {
+				t.Errorf("expected no AWS call, got %d", len(stub.requests))
+			}
+		})
+	}
+}
+
+// TestKMSACMAPIError pins that an AWS-side failure surfaces wrapped with the
+// operation name (and, for DescribeKey, the keyId) and the AWS error code.
+func TestKMSACMAPIError(t *testing.T) {
+	cases := map[string]struct {
+		in   *v1beta1.Input
+		code string
+		want string
+	}{
+		"DescribeKey":      {in: &v1beta1.Input{Parameters: map[string]string{"keyId": "alias/platform/eks"}}, code: "NotFoundException", want: "DescribeKey alias/platform/eks failed"},
+		"ListCertificates": {in: &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}}, code: "AccessDeniedException", want: "ListCertificates failed"},
+	}
+	for queryType, tc := range cases {
+		t.Run(queryType, func(t *testing.T) {
+			stub := jsonStub(fmt.Sprintf(`{"__type":%q,"message":"denied"}`, tc.code))
+			stub.status = http.StatusBadRequest
+			got, err := newQuery().registry()[queryType](context.Background(), stubCfg(stub), tc.in)
+			if err == nil {
+				t.Fatalf("expected an error, got result %#v", got)
+			}
+			for _, want := range []string{tc.want, tc.code} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("expected %q in error, got: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+// TestRunFunctionKMSACMTargets runs the real handlers through RunFunction into
+// status and context targets (keyId via parametersRef). queryIntervalMinutes
+// applies to status targets only: the single DescribeKey object gets a
+// lastQueryTime field, the ListCertificates list a trailing {lastQueryTime}.
+func TestRunFunctionKMSACMTargets(t *testing.T) {
+	bodies := map[string]string{"DescribeKey": describeKeyBody, "ListCertificates": certificatesPage2}
+	f := &Function{log: logging.NewNopLogger(), awsQuery: &MockAWSQuery{fn: func(ctx context.Context, _ map[string][]byte, in *v1beta1.Input) (any, error) {
+		return newQuery().registry()[in.QueryType](ctx, stubCfg(jsonStub(bodies[in.QueryType])), in)
+	}}}
+	const keyARN = "arn:aws:kms:eu-central-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	const certARN = "arn:aws:acm:eu-central-1:123456789012:certificate/c"
+	cases := map[string]struct{ queryType, target, field, want string }{
+		"DescribeKeyStatus":       {queryType: "DescribeKey", target: "status.kmsKey", field: "arn", want: keyARN},
+		"DescribeKeyContext":      {queryType: "DescribeKey", target: "context.kmsKey", field: "arn", want: keyARN},
+		"ListCertificatesStatus":  {queryType: "ListCertificates", target: "status.certificates", field: "certificateArn", want: certARN},
+		"ListCertificatesContext": {queryType: "ListCertificates", target: "context.certificates", field: "certificateArn", want: certARN},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			filters := "" // DescribeKey takes none; ListCertificates requires one
+			if tc.queryType == "ListCertificates" {
+				filters = `"filters":[{"name":"domainName","values":["*.example.com"]}],`
+			}
+			rsp, err := f.RunFunction(context.Background(), &fnv1.RunFunctionRequest{
+				Meta: &fnv1.RequestMeta{Tag: "test"},
+				Input: resource.MustStructJSON(fmt.Sprintf(`{"apiVersion":"aws.fn.crossplane.io/v1beta1","kind":"Input",
+					"queryType":%q,%s"parametersRef":"spec.kms","target":%q,"queryIntervalMinutes":10}`, tc.queryType, filters, tc.target)),
+				Observed: &fnv1.State{Composite: &fnv1.Resource{Resource: resource.MustStructJSON(
+					`{"apiVersion":"example.org/v1","kind":"XR","metadata":{"name":"test"},"spec":{"kms":{"keyId":"alias/platform/eks"}}}`)}},
+			})
+			if err != nil || hasFatal(rsp) {
+				t.Fatalf("unexpected failure: %v %v", err, rsp.GetResults())
+			}
+			root, path, _ := strings.Cut(tc.target, ".")
+			data := rsp.GetContext().AsMap()
+			if root == "status" {
+				data, _ = rsp.GetDesired().GetComposite().GetResource().AsMap()["status"].(map[string]any)
+			}
+			v, _ := GetNestedValue(data, path)
+			first, last := v, v // a list's newest entry and its appended marker
+			if l, ok := v.([]any); ok && len(l) > 0 {
+				first, last = l[0], l[len(l)-1]
+			}
+			if got, _ := first.(map[string]any); got[tc.field] != tc.want {
+				t.Errorf("%s = %v, want %s %s first", tc.target, v, tc.field, tc.want)
+			}
+			if stamped, _ := last.(map[string]any); root == "status" && stamped["lastQueryTime"] == nil {
+				t.Errorf("%s = %v, want a lastQueryTime", tc.target, v)
+			}
+		})
 	}
 }
 

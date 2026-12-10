@@ -1,0 +1,44 @@
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: function-aws-query-acm-certificates
+spec:
+  compositeTypeRef:
+    apiVersion: example.io/v1alpha1
+    kind: XAccount
+  mode: Pipeline
+  pipeline:
+  # The ISSUED wildcard certificate for an ALB listener. The domainName filter is
+  # required; the match is exact (case-insensitive) and client-side. Results are
+  # newest notAfter first, so a later step takes [0].certificateArn from
+  # status.certificates.
+  #
+  # skipQueryWhenTargetHasData resolves once: each query pages through the
+  # region's certificates and ACM rate-limits ListCertificates per account, so
+  # re-querying on every reconcile of every XR gets expensive. Amazon-issued
+  # certificates keep their ARN across managed renewals, so nothing is lost. An
+  # empty result ([]) is not "data", so the query retries until a certificate is
+  # issued. Resolve-once holds only while no earlier step writes the desired XR
+  # status (see the README), so keep this step ahead of e.g. patch-and-transform
+  # status patches. (A context target is re-queried on every reconcile: the
+  # pipeline context does not persist between reconciles, so there is nothing to
+  # skip on.)
+  - step: wildcard-certificate
+    functionRef:
+      name: function-aws-query
+    input:
+      apiVersion: aws.fn.crossplane.io/v1beta1
+      kind: Input
+      queryType: ListCertificates
+      region: eu-central-1
+      filters:
+      - name: domainName
+        values: ["*.example.com"]
+      target: status.certificates
+      skipQueryWhenTargetHasData: true
+    credentials:
+    - name: aws-creds
+      source: Secret
+      secretRef:
+        namespace: crossplane-system
+        name: aws-creds
