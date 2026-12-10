@@ -18,8 +18,11 @@ spec:
   # re-querying on every reconcile of every XR gets expensive. Amazon-issued
   # certificates keep their ARN across managed renewals, so nothing is lost. An
   # empty result ([]) is not "data", so the query retries until a certificate is
-  # issued. (A context target is re-queried on every reconcile: the pipeline
-  # context does not persist between reconciles, so there is nothing to skip on.)
+  # issued. Resolve-once holds only while no earlier step writes the desired XR
+  # status (see the README), so keep this step ahead of e.g. patch-and-transform
+  # status patches. (A context target is re-queried on every reconcile: the
+  # pipeline context does not persist between reconciles, so there is nothing to
+  # skip on.)
   - step: wildcard-certificate
     functionRef:
       name: function-aws-query

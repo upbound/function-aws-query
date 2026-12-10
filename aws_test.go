@@ -977,7 +977,11 @@ const (
 		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/e","DomainName":"*.example.com",` +
 		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":true,"NotBefore":1700000000,"NotAfter":1730000000},` +
 		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/b","DomainName":"api.example.org",` +
-		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1740000000}]}`
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1740000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/a","DomainName":"*.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1690000000,"NotAfter":1720000000},` +
+		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/f","DomainName":"api.example.com",` +
+		`"Status":"ISSUED","Type":"AMAZON_ISSUED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1760000000}]}`
 	certificatesPage2 = `{"CertificateSummaryList":[` +
 		`{"CertificateArn":"arn:aws:acm:eu-central-1:123456789012:certificate/d","DomainName":"example.com",` +
 		`"Status":"ISSUED","Type":"IMPORTED","KeyAlgorithm":"RSA-2048","InUse":false,"NotBefore":1700000000,"NotAfter":1730000000},` +
@@ -1032,7 +1036,9 @@ func TestDescribeKeyRequiresKeyID(t *testing.T) {
 
 // TestListCertificates reads every page, keeps only exact domainName matches
 // (values OR'd, case-insensitive, trailing dot ignored), and sorts newest
-// notAfter first, ties by ARN.
+// notAfter first, ties by ARN. The oldest match (a) sorts first by ARN and
+// api.example.com is a non-match under *.example.com, so an ARN-only sort or a
+// suffix/wildcard match fails.
 func TestListCertificates(t *testing.T) {
 	stub := jsonStub(certificatesPage1, certificatesPage2)
 	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"*.Example.COM", "example.com."}}}}
@@ -1050,6 +1056,7 @@ func TestListCertificates(t *testing.T) {
 		cert("c", "*.example.com", "AMAZON_ISSUED", "EC-prime256v1", false, "2024-07-03T09:46:40Z", "2025-06-15T15:06:40Z"),
 		cert("d", "example.com", "IMPORTED", "RSA-2048", false, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
 		cert("e", "*.example.com", "AMAZON_ISSUED", "RSA-2048", true, "2023-11-14T22:13:20Z", "2024-10-27T03:33:20Z"),
+		cert("a", "*.example.com", "AMAZON_ISSUED", "RSA-2048", false, "2023-07-22T04:26:40Z", "2024-07-03T09:46:40Z"),
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("-want +got:\n%s", diff)

@@ -81,6 +81,11 @@ result is written to `target` (`status.<field>` or `context.<field>`).
   Both follow AWS on every reconcile. For resolve-once semantics use a
   `status.*` target with `skipQueryWhenTargetHasData: true`: then a later alias
   repoint or a newer certificate does not change an already-resolved value.
+  This holds only if no earlier pipeline step writes the desired XR status
+  (e.g. a patch-and-transform patch to XR status): the function then reads that
+  status instead of the observed one, misses the resolved value and queries
+  again on every reconcile. Earlier function-aws-query steps are fine, as they
+  carry the observed status forward.
 
 Rule of thumb: *IDs by tag →* `GetResources`; *attributes / full inventory of a
 type →* `ListResources`; *EC2 identifiers CloudFormation does not model, or an
