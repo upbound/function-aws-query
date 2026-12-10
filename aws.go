@@ -34,6 +34,12 @@ import (
 // and an optional web identity token under key "token").
 const credentialsSecretName = "aws-creds"
 
+// Keys used in several of the query result maps.
+const (
+	keyState = "state"
+	keyTags  = "tags"
+)
+
 // AWSQueryInterface is the mockable seam between RunFunction and the real AWS
 // calls. creds holds the decoded "aws-creds" credentials block: key
 // "credentials" (shared-credentials INI) and optional key "token" (WebIdentity).
@@ -284,7 +290,7 @@ func (q *AWSQuery) describeAvailabilityZones(ctx context.Context, cfg aws.Config
 		res = append(res, map[string]any{
 			"name":       aws.ToString(z.ZoneName),
 			"zoneId":     aws.ToString(z.ZoneId),
-			"state":      string(z.State),
+			keyState:     string(z.State),
 			"regionName": aws.ToString(z.RegionName),
 			"zoneType":   aws.ToString(z.ZoneType),
 			"groupName":  aws.ToString(z.GroupName),
@@ -322,7 +328,7 @@ func (q *AWSQuery) describeImages(ctx context.Context, cfg aws.Config, in *v1bet
 			"ownerId":        aws.ToString(im.OwnerId),
 			"creationDate":   aws.ToString(im.CreationDate),
 			"architecture":   string(im.Architecture),
-			"state":          string(im.State),
+			keyState:         string(im.State),
 			"rootDeviceType": string(im.RootDeviceType),
 			"description":    aws.ToString(im.Description),
 		})
@@ -371,7 +377,7 @@ func (q *AWSQuery) describeRouteTables(ctx context.Context, cfg aws.Config, in *
 				"ownerId":      aws.ToString(rt.OwnerId),
 				"associations": routeTableAssociations(rt.Associations),
 				"routes":       routeTableRoutes(rt.Routes),
-				"tags":         ec2TagsToMap(rt.Tags),
+				keyTags:        ec2TagsToMap(rt.Tags),
 			})
 		}
 	}
@@ -391,7 +397,7 @@ func routeTableAssociations(associations []ec2types.RouteTableAssociation) []any
 			"subnetId":                aws.ToString(a.SubnetId),
 			"gatewayId":               aws.ToString(a.GatewayId),
 			"main":                    aws.ToBool(a.Main),
-			"state":                   state,
+			keyState:                  state,
 		})
 	}
 	return out
@@ -418,7 +424,7 @@ func routeTableRoutes(routes []ec2types.Route) []any {
 			"transitGatewayId":            aws.ToString(r.TransitGatewayId),
 			"vpcPeeringConnectionId":      aws.ToString(r.VpcPeeringConnectionId),
 			"origin":                      string(r.Origin),
-			"state":                       string(r.State),
+			keyState:                      string(r.State),
 		})
 	}
 	return out
@@ -450,7 +456,7 @@ func (q *AWSQuery) describeSecurityGroups(ctx context.Context, cfg aws.Config, i
 				"description":      aws.ToString(sg.Description),
 				"vpcId":            aws.ToString(sg.VpcId),
 				"ownerId":          aws.ToString(sg.OwnerId),
-				"tags":             ec2TagsToMap(sg.Tags),
+				keyTags:            ec2TagsToMap(sg.Tags),
 			})
 		}
 	}
@@ -484,7 +490,7 @@ func (q *AWSQuery) describeSecurityGroupRules(ctx context.Context, cfg aws.Confi
 				"cidrIpv6":             aws.ToString(r.CidrIpv6),
 				"prefixListId":         aws.ToString(r.PrefixListId),
 				"description":          aws.ToString(r.Description),
-				"tags":                 ec2TagsToMap(r.Tags),
+				keyTags:                ec2TagsToMap(r.Tags),
 			}
 			// The full referenced-group identity, not just the id: a
 			// cross-account rule is otherwise indistinguishable from a local
@@ -525,10 +531,10 @@ func (q *AWSQuery) describeSubnets(ctx context.Context, cfg aws.Config, in *v1be
 				"availabilityZone":    aws.ToString(s.AvailabilityZone),
 				"availabilityZoneId":  aws.ToString(s.AvailabilityZoneId),
 				"cidrBlock":           aws.ToString(s.CidrBlock),
-				"state":               string(s.State),
+				keyState:              string(s.State),
 				"defaultForAz":        aws.ToBool(s.DefaultForAz),
 				"mapPublicIpOnLaunch": aws.ToBool(s.MapPublicIpOnLaunch),
-				"tags":                ec2TagsToMap(s.Tags),
+				keyTags:               ec2TagsToMap(s.Tags),
 			}
 			// IPv6 addressing. An IPv6-only subnet has no CidrBlock at all, so
 			// without these it projects cidrBlock:"" and is indistinguishable
@@ -545,7 +551,7 @@ func (q *AWSQuery) describeSubnets(ctx context.Context, cfg aws.Config, in *v1be
 				ipv6 = append(ipv6, map[string]any{
 					"associationId": aws.ToString(a.AssociationId),
 					"ipv6CidrBlock": aws.ToString(a.Ipv6CidrBlock),
-					"state":         state,
+					keyState:        state,
 				})
 			}
 			m["ipv6CidrBlockAssociationSet"] = ipv6
@@ -726,8 +732,8 @@ func (q *AWSQuery) getResources(ctx context.Context, cfg aws.Config, in *v1beta1
 				tags[aws.ToString(t.Key)] = aws.ToString(t.Value)
 			}
 			res = append(res, map[string]any{
-				"arn":  aws.ToString(m.ResourceARN),
-				"tags": tags,
+				"arn":   aws.ToString(m.ResourceARN),
+				keyTags: tags,
 			})
 		}
 	}
