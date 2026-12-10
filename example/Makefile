@@ -7,6 +7,8 @@
 #   make render-irsa   # render the IRSA example (needs real IRSA/role; excluded from `render`)
 #   make render-assume-role ROLE_ARN=arn:aws:iam::<acct>:role/<name>
 #                      # render the assumeRoleChainRef example (needs a role your creds can assume)
+#   make render-kms-key KEY_ID=alias/<name>
+#                      # render the DescribeKey example (needs a key your creds can describe)
 #   make clean
 #
 # Requires: go, the crossplane CLI, and working AWS credentials in
@@ -43,14 +45,13 @@ ec2-route-tables|xr.yaml|composition-ec2-route-tables.yaml|
 ec2-subnets|xr.yaml|composition-ec2-subnets.yaml|
 ec2-security-groups|xr.yaml|composition-ec2-security-groups.yaml|
 ec2-security-group-rules|xr.yaml|composition-ec2-security-group-rules.yaml|
-kms-key|xr.yaml|composition-kms-key.yaml|
 acm-certificates|xr.yaml|composition-acm-certificates.yaml|
 dynamic-refs|xr-dynamic.yaml|composition-dynamic-refs.yaml|
 dynamic-context|xr.yaml|composition-dynamic-context.yaml|--context-values='$(CTX)'
 endef
 export EXAMPLES
 
-.PHONY: render commands serve render-irsa render-assume-role build clean help
+.PHONY: render commands serve render-irsa render-assume-role render-kms-key build clean help
 
 build: $(BIN)
 
@@ -80,6 +81,9 @@ commands:
 	@echo
 	@echo "# assume-role-chain-ref (needs a role your credentials can assume)"
 	@echo "crossplane render xr.yaml composition-assume-role-chain-ref.yaml $(FUNCS) --function-credentials=$(CREDS) --context-values='$$ROLE_CTX' -rc"
+	@echo
+	@echo "# kms-key (needs a key or alias your credentials can describe)"
+	@echo "$(KMS_SED) composition-kms-key.yaml > $(KMS_COMP) && crossplane render xr.yaml $(KMS_COMP) $(FUNCS) --function-credentials=$(CREDS) -rc"
 
 render: build
 	@set -uo pipefail
@@ -132,8 +136,24 @@ render-assume-role: build
 	for i in $$(seq 1 40); do (exec 3<>/dev/tcp/127.0.0.1/$(PORT)) 2>/dev/null && break; sleep 0.25; done
 	crossplane render xr.yaml composition-assume-role-chain-ref.yaml $(FUNCS) --function-credentials=$(CREDS) --context-values='$(ROLE_CTX)' -rc
 
+# DescribeKey fails on an alias that doesn't exist in the account (the list
+# queries return [] instead), so the KMS example is excluded from `render`. This
+# renders a copy of it with keyId set to KEY_ID.
+KEY_ID   ?= alias/platform/eks
+KMS_COMP := /tmp/composition-kms-key.yaml
+KMS_SED  := sed 's|^\( *keyId:\).*|\1 $(KEY_ID)|'
+
+render-kms-key: build
+	@echo ">> DescribeKey example: describing $(KEY_ID)"
+	$(KMS_SED) composition-kms-key.yaml > $(KMS_COMP)
+	$(BIN) --insecure --address=$(ADDR) >/tmp/fn-render.log 2>&1 &
+	FN_PID=$$!
+	trap 'kill $$FN_PID 2>/dev/null || true' EXIT
+	for i in $$(seq 1 40); do (exec 3<>/dev/tcp/127.0.0.1/$(PORT)) 2>/dev/null && break; sleep 0.25; done
+	crossplane render xr.yaml $(KMS_COMP) $(FUNCS) --function-credentials=$(CREDS) -rc
+
 clean:
-	rm -f $(BIN) /tmp/render-*.out /tmp/fn-render.log
+	rm -f $(BIN) $(KMS_COMP) /tmp/render-*.out /tmp/fn-render.log
 
 help:
 	@echo "targets:"
@@ -142,5 +162,6 @@ help:
 	@echo "  serve        run the function in the foreground for manual 'crossplane render'"
 	@echo "  render-irsa  render the IRSA example (needs real IRSA/role)"
 	@echo "  render-assume-role ROLE_ARN=...  render the assumeRoleChainRef example"
+	@echo "  render-kms-key KEY_ID=alias/...  render the DescribeKey example"
 	@echo "  build        build the function binary ($(BIN))"
 	@echo "  clean        remove the built binary and render logs"

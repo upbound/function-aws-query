@@ -53,7 +53,7 @@ status:
 | `composition-ec2-security-group-rules.yaml` | DescribeSecurityGroupRules | EC2 | `status.securityGroupRules` |
 | `composition-service-quotas.yaml` | ListServiceQuotas | Service Quotas | `status.ec2Quotas` |
 | `composition-kms-key.yaml` | DescribeKey | KMS | `status.kmsKey` |
-| `composition-acm-certificates.yaml` | ListCertificates | ACM | `context.certificates` |
+| `composition-acm-certificates.yaml` | ListCertificates | ACM | `status.certificates` |
 | `composition-cloudcontrol-vpcs.yaml` | ListResources | Cloud Control | `status.prodVpcs` |
 | `composition-cloudcontrol-ids.yaml` | ListResources (`hydrate=false`) | Cloud Control | `status.vpcIds` |
 | `composition-tagging-subnets.yaml` | GetResources | Resource Groups Tagging API | `context.subnets` |
@@ -64,7 +64,13 @@ crossplane render xr.yaml composition-caller-identity.yaml functions.yaml \
 ```
 
 `make render` runs all of these and `make commands` prints each ready-to-paste
-command.
+command. The exception is `composition-kms-key.yaml`: `DescribeKey` fails on an
+alias that does not exist in the account (unlike a list query, which returns
+`[]`), so it is opt-in. Point it at a key or alias your credentials can describe:
+
+```shell
+make render-kms-key KEY_ID=alias/my-key
+```
 
 ## Dynamic queries
 

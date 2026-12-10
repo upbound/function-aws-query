@@ -50,8 +50,10 @@ type Input struct {
 	//     "security-group-rule-id", "tag:<key>". Unlike DescribeSecurityGroups,
 	//     this operation does NOT accept "vpc-id"; AWS errors on it only where
 	//     the region holds rules, and returns an empty list otherwise.
-	//   - ListCertificates (ACM): only "domainName", an exact client-side match
-	//     on the certificate's domain name. Any other name is fatal.
+	//   - ListCertificates (ACM, required): only "domainName", an exact,
+	//     case-insensitive client-side match on the certificate's domain name
+	//     (trailing dot ignored). Any other name is fatal.
+	//   - DescribeKey (KMS): none; any filter is fatal.
 	//   - GetResources (Tagging API): each entry is a tag filter where name is
 	//     the tag key and values are the tag values (server-side).
 	//   - ListResources (Cloud Control): client-side property match where name

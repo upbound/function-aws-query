@@ -27,8 +27,8 @@ result is written to `target` (`status.<field>` or `context.<field>`).
 | `DescribeSecurityGroupRules` | `[{securityGroupRuleId, securityGroupRuleArn, groupId, groupOwnerId, isEgress, ipProtocol, fromPort, toPort, cidrIpv4, cidrIpv6, prefixListId, referencedGroupId, referencedGroupUserId, referencedGroupVpcId, description, tags{}}]`. `filters` **required**: `group-id`, `security-group-rule-id`, `tag:<key>` - this operation does **not** accept `vpc-id`; AWS errors on it only where the region holds rules, and returns `[]` otherwise. |
 | `ListServiceQuotas` | `[{quotaCode, quotaName, value, unit, adjustable, globalQuota}]` (all quotas for a `serviceCode`) |
 | `GetServiceQuota` | `{quotaCode, quotaName, value, unit, adjustable, globalQuota}` (a single quota; needs `serviceCode`+`quotaCode`) |
-| `DescribeKey` | `{keyId, arn, keyState, enabled, keyManager, keyUsage, keySpec, description, creationDate}` for one KMS key. `parameters.keyId` **required**: a key ID, key ARN, alias name (`alias/platform/eks`) or alias ARN. |
-| `ListCertificates` | `[{certificateArn, domainName, status, type, keyAlgorithm, inUse, notBefore, notAfter}]` (ACM), newest `notAfter` first, so `[0]` is the certificate to use mid-rotation. `filters`: only `domainName`, an exact client-side match (values OR'd). `parameters.statuses` (csv, default `ISSUED`); `parameters.keyTypes` (csv, default all key types - ACM's own default returns only `RSA_1024`/`RSA_2048`). |
+| `DescribeKey` | `{keyId, arn, keyState, enabled, keyManager, keyUsage, keySpec, description, creationDate}` for one KMS key. `parameters.keyId` **required**: a key ID, key ARN, alias name (`alias/platform/eks`) or alias ARN; a key or alias ARN must be in the configured `region`. No `filters`. On a predefined `alias/aws/<service>` alias with no key behind it yet, KMS *creates* that AWS managed key. Errors, including `NotFoundException` for a missing alias, are fatal by design: a missing key fails the pipeline rather than yielding `{}`, which would silently skip a downstream patch (e.g. render a cluster without its encryption config). |
+| `ListCertificates` | `[{certificateArn, domainName, status, type, keyAlgorithm, inUse, notBefore, notAfter}]` (ACM), newest `notAfter` first, so `[0]` is the certificate to use mid-rotation. `filters` **required**: only `domainName`, an exact, case-insensitive client-side match (values OR'd, trailing dot ignored). `parameters.statuses` (csv, default `ISSUED`); `parameters.keyTypes` (csv, default all key types - ACM's own default returns only `RSA_1024`/`RSA_2048`). Both are checked against ACM's values before the call; note `keyTypes` takes the input form `RSA_2048`, while the returned `keyAlgorithm` is `RSA-2048`. With `queryIntervalMinutes` on a `status.*` target, an empty result becomes `[{lastQueryTime}]`, so `[0]` is then the marker, not a certificate - check for `certificateArn`; with `skipQueryWhenTargetHasData` as well, that list is never refreshed. |
 
 **Existing-resource inventory** (generic, no Config/Resource-Explorer setup):
 
@@ -75,8 +75,9 @@ result is written to `target` (`status.<field>` or `context.<field>`).
   `acm:ListCertificates` respectively. Cloud Control's `AWS::KMS::Alias` lists
   every alias in the account and returns a key ID, not an ARN; ACM certificates
   are not in Cloud Control, and the Tagging API returns no domain names.
-  `domainName` matches the certificate's primary domain exactly (a wildcard
-  certificate is `*.example.com`), not its other subject alternative names.
+  `domainName` matches the certificate's primary domain exactly, ignoring case
+  and a trailing dot (a wildcard certificate is `*.example.com`), not its other
+  subject alternative names.
   Both follow AWS on every reconcile. For resolve-once semantics use a
   `status.*` target with `skipQueryWhenTargetHasData: true`: then a later alias
   repoint or a newer certificate does not change an already-resolved value.

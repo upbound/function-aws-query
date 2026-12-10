@@ -629,7 +629,10 @@ func (q *AWSQuery) describeKey(ctx context.Context, cfg aws.Config, in *v1beta1.
 	if cfg.Region == "" {
 		return nil, errRegionRequired("DescribeKey")
 	}
-	keyID := in.Parameters["keyId"]
+	if len(in.Filters) > 0 {
+		return nil, errors.New("DescribeKey does not support filters; it resolves exactly the key named by parameters.keyId")
+	}
+	keyID := strings.TrimSpace(in.Parameters["keyId"])
 	if keyID == "" {
 		return nil, errors.New("DescribeKey requires parameters.keyId (a key ID, key ARN, alias name such as \"alias/platform/eks\", or alias ARN)")
 	}
@@ -654,30 +657,46 @@ func (q *AWSQuery) describeKey(ctx context.Context, cfg aws.Config, in *v1beta1.
 	}, nil
 }
 
-// listCertificates lists ACM certificates (paginated), optionally narrowed to
-// exact domain names client-side: ListCertificates has no domain filter, Cloud
-// Control does not model certificates, and the Tagging API returns no domain.
+// listCertificates lists ACM certificates (paginated), narrowed to exact domain
+// names client-side: ListCertificates has no domain filter, Cloud Control does
+// not model certificates, and the Tagging API returns no domain. The filter is
+// required for the same reason as in ec2Client: without it (or with a
+// filtersRef that resolves to []) every certificate in the region is paged
+// into the target on every reconcile.
 func (q *AWSQuery) listCertificates(ctx context.Context, cfg aws.Config, in *v1beta1.Input) (any, error) {
 	if cfg.Region == "" {
 		return nil, errRegionRequired("ListCertificates")
+	}
+	if len(in.Filters) == 0 {
+		return nil, errors.New("ListCertificates requires a domainName filter to avoid an unbounded region-wide read")
 	}
 	for _, f := range in.Filters {
 		if f.Name != "domainName" {
 			return nil, errors.Errorf("ListCertificates supports only the domainName filter, got %q", f.Name)
 		}
 	}
-	statuses := csv(in.Parameters["statuses"])
-	if len(statuses) == 0 {
-		statuses = []string{string(acmtypes.CertificateStatusIssued)}
+	// Validate enum parameters up front: ACM's ValidationException does not
+	// name the valid values, and the keyTypes input form (RSA_2048) differs
+	// from the keyAlgorithm output form (RSA-2048), so a value copied from
+	// status would otherwise fail opaquely.
+	statuses := []acmtypes.CertificateStatus{acmtypes.CertificateStatusIssued}
+	if v := csv(in.Parameters["statuses"]); len(v) > 0 {
+		var err error
+		if statuses, err = validEnums("ListCertificates", "statuses", v, acmtypes.CertificateStatus("").Values()); err != nil {
+			return nil, err
+		}
 	}
 	// ACM's default returns only RSA_1024/RSA_2048 certificates, which would
 	// silently hide an EC or RSA_4096 certificate for the domain.
 	keyTypes := acmtypes.KeyAlgorithm("").Values()
 	if v := csv(in.Parameters["keyTypes"]); len(v) > 0 {
-		keyTypes = toEnums[acmtypes.KeyAlgorithm](v)
+		var err error
+		if keyTypes, err = validEnums("ListCertificates", "keyTypes", v, keyTypes); err != nil {
+			return nil, err
+		}
 	}
 	p := acm.NewListCertificatesPaginator(acm.NewFromConfig(cfg), &acm.ListCertificatesInput{
-		CertificateStatuses: toEnums[acmtypes.CertificateStatus](statuses),
+		CertificateStatuses: statuses,
 		Includes:            &acmtypes.Filters{KeyTypes: keyTypes},
 	})
 	var certs []acmtypes.CertificateSummary
@@ -686,7 +705,12 @@ func (q *AWSQuery) listCertificates(ctx context.Context, cfg aws.Config, in *v1b
 		if err != nil {
 			return nil, errors.Wrap(err, "ListCertificates failed")
 		}
-		certs = append(certs, page.CertificateSummaryList...)
+		// Filter while paging so only the matches are kept and sorted.
+		for _, c := range page.CertificateSummaryList {
+			if matchesDomain(aws.ToString(c.DomainName), in.Filters) {
+				certs = append(certs, c)
+			}
+		}
 	}
 	// Newest notAfter first, so mid-rotation [0] is the certificate to use; the
 	// ARN tie-break keeps the output stable across reconciles.
@@ -694,9 +718,9 @@ func (q *AWSQuery) listCertificates(ctx context.Context, cfg aws.Config, in *v1b
 		return cmp.Or(aws.ToTime(b.NotAfter).Compare(aws.ToTime(a.NotAfter)),
 			strings.Compare(aws.ToString(a.CertificateArn), aws.ToString(b.CertificateArn)))
 	})
-	res := []any{}
+	res := make([]any, 0, len(certs))
 	for _, c := range certs {
-		m := map[string]any{
+		res = append(res, map[string]any{
 			"certificateArn": aws.ToString(c.CertificateArn),
 			"domainName":     aws.ToString(c.DomainName),
 			"status":         string(c.Status),
@@ -705,12 +729,22 @@ func (q *AWSQuery) listCertificates(ctx context.Context, cfg aws.Config, in *v1b
 			"inUse":          aws.ToBool(c.InUse),
 			"notBefore":      rfc3339(c.NotBefore),
 			"notAfter":       rfc3339(c.NotAfter),
-		}
-		if matchesClientFilters(m, in.Filters) {
-			res = append(res, m)
-		}
+		})
 	}
 	return res, nil
+}
+
+// matchesDomain reports whether name matches every domainName filter (values
+// OR'd). DNS names are case-insensitive and an imported certificate keeps its
+// CN's casing, so the comparison folds case and ignores a trailing dot.
+func matchesDomain(name string, filters []v1beta1.Filter) bool {
+	norm := func(s string) string { return strings.TrimSuffix(strings.ToLower(s), ".") }
+	for _, f := range filters {
+		if !slices.ContainsFunc(f.Values, func(v string) bool { return norm(v) == norm(name) }) {
+			return false
+		}
+	}
+	return true
 }
 
 // listResources lists resources of a CloudFormation-modeled type (Cloud Control,
@@ -904,13 +938,18 @@ func rfc3339(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// toEnums converts CSV-split parameter values to an SDK enum type.
-func toEnums[T ~string](values []string) []T {
+// validEnums converts values to T, failing on any value not in valid so the
+// caller gets the list of accepted values instead of an opaque AWS
+// ValidationException.
+func validEnums[T ~string](queryType, param string, values []string, valid []T) ([]T, error) {
 	out := make([]T, 0, len(values))
 	for _, v := range values {
+		if !slices.Contains(valid, T(v)) {
+			return nil, errors.Errorf("%s: unsupported %s value %q (valid: %v)", queryType, param, v, valid)
+		}
 		out = append(out, T(v))
 	}
-	return out
+	return out, nil
 }
 
 // putInt32 sets key only when v is set, so an absent value is not a real zero.

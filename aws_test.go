@@ -13,6 +13,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
+	acmtypes "github.com/aws/aws-sdk-go-v2/service/acm/types"
 	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	sqtypes "github.com/aws/aws-sdk-go-v2/service/servicequotas/types"
 	"github.com/aws/smithy-go/encoding/cbor"
@@ -794,7 +795,7 @@ func TestEc2RouteTablesPaginates(t *testing.T) {
 // which the SDK's endpoint-resolution error satisfies on its own. DescribeKey
 // and ListCertificates share the guard; it runs before their own validation.
 func TestEc2RegionGuard(t *testing.T) {
-	for _, queryType := range append(ec2QueryTypes, "DescribeKey", "ListCertificates") {
+	for _, queryType := range append([]string{"DescribeKey", "ListCertificates"}, ec2QueryTypes...) {
 		t.Run(queryType, func(t *testing.T) {
 			h := newQuery().registry()[queryType]
 			_, err := h(context.Background(), aws.Config{}, ec2Input(queryType))
@@ -989,9 +990,11 @@ func jsonStub(bodies ...string) *respStub {
 }
 
 // TestDescribeKey resolves an alias name to the key's metadata, notably its ARN.
+// The keyId is trimmed, as a parametersRef to a ConfigMap value can carry a
+// trailing newline.
 func TestDescribeKey(t *testing.T) {
 	stub := jsonStub(describeKeyBody)
-	in := &v1beta1.Input{Parameters: map[string]string{"keyId": "alias/platform/eks"}}
+	in := &v1beta1.Input{Parameters: map[string]string{"keyId": " alias/platform/eks\n"}}
 	got, err := newQuery().registry()["DescribeKey"](context.Background(), stubCfg(stub), in)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1013,7 +1016,7 @@ func TestDescribeKey(t *testing.T) {
 // TestDescribeKeyRequiresKeyID: without a keyId there is nothing to describe,
 // so a missing or empty one is fatal and names the parameter.
 func TestDescribeKeyRequiresKeyID(t *testing.T) {
-	for name, params := range map[string]map[string]string{"Missing": nil, "Empty": {"keyId": ""}} {
+	for name, params := range map[string]map[string]string{"Missing": nil, "Empty": {"keyId": ""}, "Blank": {"keyId": " \n"}} {
 		t.Run(name, func(t *testing.T) {
 			stub := jsonStub(describeKeyBody)
 			_, err := newQuery().describeKey(context.Background(), stubCfg(stub), &v1beta1.Input{Parameters: params})
@@ -1028,10 +1031,11 @@ func TestDescribeKeyRequiresKeyID(t *testing.T) {
 }
 
 // TestListCertificates reads every page, keeps only exact domainName matches
-// (values OR'd), and sorts newest notAfter first, ties by ARN.
+// (values OR'd, case-insensitive, trailing dot ignored), and sorts newest
+// notAfter first, ties by ARN.
 func TestListCertificates(t *testing.T) {
 	stub := jsonStub(certificatesPage1, certificatesPage2)
-	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"*.example.com", "example.com"}}}}
+	in := &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"*.Example.COM", "example.com."}}}}
 	got, err := newQuery().registry()["ListCertificates"](context.Background(), stubCfg(stub), in)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1059,7 +1063,13 @@ func TestListCertificates(t *testing.T) {
 // type by default (ACM's own default silently drops all but RSA_1024/RSA_2048),
 // narrowed by parameters.statuses / parameters.keyTypes.
 func TestListCertificatesRequest(t *testing.T) {
-	allKeyTypes := []any{"RSA_1024", "RSA_2048", "RSA_3072", "RSA_4096", "EC_prime256v1", "EC_secp384r1", "EC_secp521r1"}
+	// Derived from the SDK enum, which may grow: the point is that every key
+	// type is sent, not ACM's RSA-only default.
+	keyTypes := acmtypes.KeyAlgorithm("").Values()
+	allKeyTypes := make([]any, 0, len(keyTypes))
+	for _, k := range keyTypes {
+		allKeyTypes = append(allKeyTypes, string(k))
+	}
 	cases := map[string]struct {
 		params map[string]string
 		want   map[string]any
@@ -1077,7 +1087,7 @@ func TestListCertificatesRequest(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			stub := jsonStub(`{"CertificateSummaryList":[]}`)
-			if _, err := newQuery().listCertificates(context.Background(), stubCfg(stub), &v1beta1.Input{Parameters: tc.params}); err != nil {
+			if _, err := newQuery().listCertificates(context.Background(), stubCfg(stub), &v1beta1.Input{Parameters: tc.params, Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}}); err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
 			if len(stub.requests) != 1 {
@@ -1108,6 +1118,43 @@ func TestListCertificatesRejectsUnknownFilter(t *testing.T) {
 	}
 }
 
+// TestKMSACMRejectInput: input that would silently widen or skew the query is
+// fatal before any AWS call - DescribeKey takes no filters, ListCertificates
+// needs a domainName filter and only statuses and key types ACM knows.
+func TestKMSACMRejectInput(t *testing.T) {
+	domain := []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}
+	cases := map[string]struct {
+		queryType string
+		in        *v1beta1.Input
+		want      string
+	}{
+		"DescribeKeyFilters": {queryType: "DescribeKey", in: &v1beta1.Input{
+			Parameters: map[string]string{"keyId": "alias/platform/eks"},
+			Filters:    []v1beta1.Filter{{Name: "keyState", Values: []string{"Enabled"}}},
+		}, want: "does not support filters"},
+		"ListCertificatesNoFilter":    {queryType: "ListCertificates", in: &v1beta1.Input{}, want: "requires a domainName filter"},
+		"ListCertificatesEmptyFilter": {queryType: "ListCertificates", in: &v1beta1.Input{Filters: []v1beta1.Filter{}}, want: "requires a domainName filter"},
+		"ListCertificatesKeyType": {queryType: "ListCertificates", in: &v1beta1.Input{
+			Parameters: map[string]string{"keyTypes": "RSA-2048"}, Filters: domain,
+		}, want: `"RSA-2048"`},
+		"ListCertificatesStatus": {queryType: "ListCertificates", in: &v1beta1.Input{
+			Parameters: map[string]string{"statuses": "ISSUED,issued"}, Filters: domain,
+		}, want: `"issued"`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stub := jsonStub(describeKeyBody)
+			_, err := newQuery().registry()[tc.queryType](context.Background(), stubCfg(stub), tc.in)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("expected an error containing %q, got: %v", tc.want, err)
+			}
+			if len(stub.requests) != 0 {
+				t.Errorf("expected no AWS call, got %d", len(stub.requests))
+			}
+		})
+	}
+}
+
 // TestKMSACMAPIError pins that an AWS-side failure surfaces wrapped with the
 // operation name (and, for DescribeKey, the keyId) and the AWS error code.
 func TestKMSACMAPIError(t *testing.T) {
@@ -1117,7 +1164,7 @@ func TestKMSACMAPIError(t *testing.T) {
 		want string
 	}{
 		"DescribeKey":      {in: &v1beta1.Input{Parameters: map[string]string{"keyId": "alias/platform/eks"}}, code: "NotFoundException", want: "DescribeKey alias/platform/eks failed"},
-		"ListCertificates": {in: &v1beta1.Input{}, code: "AccessDeniedException", want: "ListCertificates failed"},
+		"ListCertificates": {in: &v1beta1.Input{Filters: []v1beta1.Filter{{Name: "domainName", Values: []string{"example.com"}}}}, code: "AccessDeniedException", want: "ListCertificates failed"},
 	}
 	for queryType, tc := range cases {
 		t.Run(queryType, func(t *testing.T) {
@@ -1155,10 +1202,14 @@ func TestRunFunctionKMSACMTargets(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
+			filters := "" // DescribeKey takes none; ListCertificates requires one
+			if tc.queryType == "ListCertificates" {
+				filters = `"filters":[{"name":"domainName","values":["*.example.com"]}],`
+			}
 			rsp, err := f.RunFunction(context.Background(), &fnv1.RunFunctionRequest{
 				Meta: &fnv1.RequestMeta{Tag: "test"},
 				Input: resource.MustStructJSON(fmt.Sprintf(`{"apiVersion":"aws.fn.crossplane.io/v1beta1","kind":"Input",
-					"queryType":%q,"parametersRef":"spec.kms","target":%q,"queryIntervalMinutes":10}`, tc.queryType, tc.target)),
+					"queryType":%q,%s"parametersRef":"spec.kms","target":%q,"queryIntervalMinutes":10}`, tc.queryType, filters, tc.target)),
 				Observed: &fnv1.State{Composite: &fnv1.Resource{Resource: resource.MustStructJSON(
 					`{"apiVersion":"example.org/v1","kind":"XR","metadata":{"name":"test"},"spec":{"kms":{"keyId":"alias/platform/eks"}}}`)}},
 			})

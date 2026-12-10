@@ -10,8 +10,10 @@ spec:
   pipeline:
   # The key ARN behind a well-known alias, e.g. for EKS secrets encryption or EBS
   # volumes. KMS resolves the alias server-side; a key ID, key ARN or alias ARN
-  # work as keyId too. skipQueryWhenTargetHasData makes it resolve-once: a later
-  # alias repoint does not change status.kmsKey.
+  # work as keyId too (an ARN must be in this step's region). A missing alias is
+  # fatal, not {}: `make render-kms-key KEY_ID=alias/...` renders this with a key
+  # that exists in your account. skipQueryWhenTargetHasData makes it
+  # resolve-once: a later alias repoint does not change status.kmsKey.
   - step: kms-key-by-alias
     functionRef:
       name: function-aws-query

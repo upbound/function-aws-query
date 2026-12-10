@@ -57,6 +57,11 @@ spec:
                 items:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+              certificates:
+                type: array
+                items:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
               ec2Quotas:
                 type: array
                 items:

@@ -8,9 +8,18 @@ spec:
     kind: XAccount
   mode: Pipeline
   pipeline:
-  # The ISSUED wildcard certificate for an ALB listener. The domainName match is
-  # exact and client-side; results are newest notAfter first, so a later step
-  # takes [0].certificateArn from context.certificates.
+  # The ISSUED wildcard certificate for an ALB listener. The domainName filter is
+  # required; the match is exact (case-insensitive) and client-side. Results are
+  # newest notAfter first, so a later step takes [0].certificateArn from
+  # status.certificates.
+  #
+  # skipQueryWhenTargetHasData resolves once: each query pages through the
+  # region's certificates and ACM rate-limits ListCertificates per account, so
+  # re-querying on every reconcile of every XR gets expensive. Amazon-issued
+  # certificates keep their ARN across managed renewals, so nothing is lost. An
+  # empty result ([]) is not "data", so the query retries until a certificate is
+  # issued. (A context target is re-queried on every reconcile: the pipeline
+  # context does not persist between reconciles, so there is nothing to skip on.)
   - step: wildcard-certificate
     functionRef:
       name: function-aws-query
@@ -22,7 +31,8 @@ spec:
       filters:
       - name: domainName
         values: ["*.example.com"]
-      target: context.certificates
+      target: status.certificates
+      skipQueryWhenTargetHasData: true
     credentials:
     - name: aws-creds
       source: Secret
