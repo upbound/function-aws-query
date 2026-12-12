@@ -2,7 +2,7 @@ module github.com/upbound/function-aws-query
 
 go 1.26.10
 
-toolchain go1.26.12
+toolchain go1.27.5
 
 require (
 	github.com/alecthomas/kong v1.17.0
