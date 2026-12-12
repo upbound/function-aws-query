@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -591,8 +592,8 @@ func (f *Function) getTargetData(req *fnv1.RunFunctionRequest, in *v1beta1.Input
 func extractLastQueryTime(targetData any) (time.Time, error) {
 	switch data := targetData.(type) {
 	case []any:
-		for i := len(data) - 1; i >= 0; i-- {
-			el, ok := data[i].(map[string]any)
+		for _, v := range slices.Backward(data) {
+			el, ok := v.(map[string]any)
 			if !ok {
 				continue
 			}

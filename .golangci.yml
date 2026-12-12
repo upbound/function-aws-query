@@ -154,11 +154,18 @@ linters:
   exclusions:
     generated: lax
     rules:
+      # exhaustruct_v5 replaces exhaustruct (disabled above, same rationale) in
+      # golangci-lint v2.12+. Excluded here instead of disabled because older
+      # versions reject unknown linter names in the disable list.
+      - linters:
+          - exhaustruct_v5
+        path: \.go$
       - linters:
           - containedctx
           - errcheck
           - forcetypeassert
           - gochecknoglobals
+          - goconst
           - gochecknoinits
           - gocognit
           - gosec
