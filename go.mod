@@ -7,22 +7,22 @@ toolchain go1.26.12
 require (
 	github.com/alecthomas/kong v1.17.0
 	github.com/aws/aws-sdk-go-v2 v1.49.1
-	github.com/aws/aws-sdk-go-v2/config v1.33.28
-	github.com/aws/aws-sdk-go-v2/credentials v1.21.9
-	github.com/aws/aws-sdk-go-v2/service/acm v1.53.2
-	github.com/aws/aws-sdk-go-v2/service/cloudcontrol v1.38.16
-	github.com/aws/aws-sdk-go-v2/service/ec2 v1.352.1
-	github.com/aws/aws-sdk-go-v2/service/kms v1.63.4
-	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.42.4
-	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.43.16
-	github.com/aws/aws-sdk-go-v2/service/sts v1.55.1
+	github.com/aws/aws-sdk-go-v2/config v1.33.29
+	github.com/aws/aws-sdk-go-v2/credentials v1.21.10
+	github.com/aws/aws-sdk-go-v2/service/acm v1.54.0
+	github.com/aws/aws-sdk-go-v2/service/cloudcontrol v1.39.0
+	github.com/aws/aws-sdk-go-v2/service/ec2 v1.353.0
+	github.com/aws/aws-sdk-go-v2/service/kms v1.64.0
+	github.com/aws/aws-sdk-go-v2/service/resourcegroupstaggingapi v1.43.0
+	github.com/aws/aws-sdk-go-v2/service/servicequotas v1.44.0
+	github.com/aws/aws-sdk-go-v2/service/sts v1.56.0
 	github.com/aws/smithy-go v1.29.0
 	github.com/crossplane/function-sdk-go v0.7.1
 	github.com/go-json-experiment/json v1.27.2
 	github.com/google/go-cmp v0.7.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/ini.v1 v1.68.0
-	k8s.io/apimachinery v0.37.3
+	k8s.io/apimachinery v0.37.4
 	sigs.k8s.io/controller-tools v0.23.0
 )
 
@@ -34,9 +34,9 @@ require (
 	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.16 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.14.4 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.39.9 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.9 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.15.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.40.0 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.45.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/crossplane/crossplane-runtime/v2 v2.3.3 // indirect
