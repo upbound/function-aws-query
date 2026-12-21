@@ -141,9 +141,19 @@ func (in *Input) DeepCopyInto(out *Input) {
 		*out = new(bool)
 		**out = **in
 	}
+	if in.SkipQueryWhenTargetHasDataRef != nil {
+		in, out := &in.SkipQueryWhenTargetHasDataRef, &out.SkipQueryWhenTargetHasDataRef
+		*out = new(string)
+		**out = **in
+	}
 	if in.QueryIntervalMinutes != nil {
 		in, out := &in.QueryIntervalMinutes, &out.QueryIntervalMinutes
 		*out = new(int)
+		**out = **in
+	}
+	if in.QueryIntervalMinutesRef != nil {
+		in, out := &in.QueryIntervalMinutesRef, &out.QueryIntervalMinutesRef
+		*out = new(string)
 		**out = **in
 	}
 	if in.Identity != nil {

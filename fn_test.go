@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
@@ -193,6 +195,76 @@ func TestRunFunctionSkipWhenTargetHasData(t *testing.T) {
 	}
 	if called {
 		t.Error("awsQuery should not be called when the target already has data")
+	}
+	if !hasCondition(rsp, "FunctionSkip") {
+		t.Errorf("expected a FunctionSkip condition, got: %v", rsp.GetConditions())
+	}
+}
+
+func TestRunFunctionSkipWhenTargetHasDataRef(t *testing.T) {
+	called := false
+	f := &Function{log: logging.NewNopLogger(), awsQuery: &MockAWSQuery{fn: func(_ context.Context, _ map[string][]byte, _ *v1beta1.Input) (any, error) {
+		called = true
+		return nil, nil
+	}}}
+	// skipQueryWhenTargetHasDataRef points at status.skipQuery which is "true"
+	req := &fnv1.RunFunctionRequest{
+		Meta: &fnv1.RequestMeta{Tag: "test"},
+		Input: resource.MustStructJSON(`{
+			"apiVersion":"aws.fn.crossplane.io/v1beta1","kind":"Input",
+			"queryType":"GetCallerIdentity","target":"status.callerIdentity",
+			"skipQueryWhenTargetHasDataRef":"status.skipQuery"
+		}`),
+		Observed: &fnv1.State{Composite: &fnv1.Resource{Resource: resource.MustStructJSON(`{
+			"apiVersion":"example.org/v1","kind":"XR","metadata":{"name":"test"},
+			"status":{
+				"skipQuery":true,
+				"callerIdentity":{"account":"123456789012"}
+			}
+		}`)}},
+	}
+	rsp, err := f.RunFunction(context.Background(), req)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if called {
+		t.Error("awsQuery should not be called when skipQueryWhenTargetHasDataRef resolves to true")
+	}
+	if !hasCondition(rsp, "FunctionSkip") {
+		t.Errorf("expected a FunctionSkip condition, got: %v", rsp.GetConditions())
+	}
+}
+
+func TestRunFunctionQueryIntervalMinutesRef(t *testing.T) {
+	called := false
+	f := &Function{log: logging.NewNopLogger(), awsQuery: &MockAWSQuery{fn: func(_ context.Context, _ map[string][]byte, _ *v1beta1.Input) (any, error) {
+		called = true
+		return nil, nil
+	}}}
+	// queryIntervalMinutesRef points at status.queryInterval which is 60.
+	// Status already has lastQueryTime set to now, so the interval has not elapsed.
+	now := time.Now().Format(time.RFC3339)
+	req := &fnv1.RunFunctionRequest{
+		Meta: &fnv1.RequestMeta{Tag: "test"},
+		Input: resource.MustStructJSON(`{
+			"apiVersion":"aws.fn.crossplane.io/v1beta1","kind":"Input",
+			"queryType":"GetCallerIdentity","target":"status.callerIdentity",
+			"queryIntervalMinutesRef":"status.queryInterval"
+		}`),
+		Observed: &fnv1.State{Composite: &fnv1.Resource{Resource: resource.MustStructJSON(fmt.Sprintf(`{
+			"apiVersion":"example.org/v1","kind":"XR","metadata":{"name":"test"},
+			"status":{
+				"queryInterval":60,
+				"callerIdentity":[{"lastQueryTime":%q}]
+			}
+		}`, now))}},
+	}
+	rsp, err := f.RunFunction(context.Background(), req)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if called {
+		t.Error("awsQuery should not be called when queryIntervalMinutesRef resolves and interval has not elapsed")
 	}
 	if !hasCondition(rsp, "FunctionSkip") {
 		t.Errorf("expected a FunctionSkip condition, got: %v", rsp.GetConditions())
