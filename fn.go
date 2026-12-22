@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -60,6 +61,12 @@ func (f *Function) RunFunction(ctx context.Context, req *fnv1.RunFunctionRequest
 		return rsp, nil //nolint:nilerr // err is surfaced via rsp; the RPC itself must not fail
 	}
 	if err := f.resolveAssumeRoleChainRef(req, in, rsp); err != nil {
+		return rsp, nil //nolint:nilerr // err is surfaced via rsp; the RPC itself must not fail
+	}
+	if err := f.resolveSkipQueryWhenTargetHasDataRef(req, in, rsp); err != nil {
+		return rsp, nil //nolint:nilerr // err is surfaced via rsp; the RPC itself must not fail
+	}
+	if err := f.resolveQueryIntervalMinutesRef(req, in, rsp); err != nil {
 		return rsp, nil //nolint:nilerr // err is surfaced via rsp; the RPC itself must not fail
 	}
 
@@ -240,6 +247,94 @@ func (f *Function) resolveAssumeRoleChainRef(req *fnv1.RunFunctionRequest, in *v
 	}
 	in.Identity.AssumeRoleChain = chain
 	return nil
+}
+
+// resolveSkipQueryWhenTargetHasDataRef resolves Input.SkipQueryWhenTargetHasDataRef
+// into Input.SkipQueryWhenTargetHasData. The resolved value may be a bool or a
+// string "true"/"false". Overrides SkipQueryWhenTargetHasData when set.
+func (f *Function) resolveSkipQueryWhenTargetHasDataRef(req *fnv1.RunFunctionRequest, in *v1beta1.Input, rsp *fnv1.RunFunctionResponse) error {
+	if in.SkipQueryWhenTargetHasDataRef == nil || *in.SkipQueryWhenTargetHasDataRef == "" {
+		return nil
+	}
+	root, path, err := f.refRoot(req, *in.SkipQueryWhenTargetHasDataRef)
+	if err != nil {
+		response.Fatal(rsp, err)
+		return err
+	}
+	v, ok := GetNestedValue(root, path)
+	if !ok {
+		return nil
+	}
+	b, err := toBool(v)
+	if err != nil {
+		err = errors.Wrapf(err, "cannot resolve skipQueryWhenTargetHasDataRef %q", *in.SkipQueryWhenTargetHasDataRef)
+		response.Fatal(rsp, err)
+		return err
+	}
+	in.SkipQueryWhenTargetHasData = &b
+	return nil
+}
+
+// resolveQueryIntervalMinutesRef resolves Input.QueryIntervalMinutesRef into
+// Input.QueryIntervalMinutes. The resolved value may be an int or a string
+// parseable as an integer. Overrides QueryIntervalMinutes when set.
+func (f *Function) resolveQueryIntervalMinutesRef(req *fnv1.RunFunctionRequest, in *v1beta1.Input, rsp *fnv1.RunFunctionResponse) error {
+	if in.QueryIntervalMinutesRef == nil || *in.QueryIntervalMinutesRef == "" {
+		return nil
+	}
+	root, path, err := f.refRoot(req, *in.QueryIntervalMinutesRef)
+	if err != nil {
+		response.Fatal(rsp, err)
+		return err
+	}
+	v, ok := GetNestedValue(root, path)
+	if !ok {
+		return nil
+	}
+	n, err := toInt(v)
+	if err != nil {
+		err = errors.Wrapf(err, "cannot resolve queryIntervalMinutesRef %q", *in.QueryIntervalMinutesRef)
+		response.Fatal(rsp, err)
+		return err
+	}
+	in.QueryIntervalMinutes = &n
+	return nil
+}
+
+// toBool coerces an any value to bool. Accepts native bool or strings "true"/"false".
+func toBool(v any) (bool, error) {
+	switch b := v.(type) {
+	case bool:
+		return b, nil
+	case string:
+		parsed, err := strconv.ParseBool(b)
+		if err != nil {
+			return false, errors.Errorf("cannot parse %q as bool", b)
+		}
+		return parsed, nil
+	default:
+		return false, errors.Errorf("expected bool or string, got %T", v)
+	}
+}
+
+// toInt coerces an any value to int. Accepts native int/float64 (JSON numbers) or string.
+func toInt(v any) (int, error) {
+	switch n := v.(type) {
+	case int:
+		return n, nil
+	case int64:
+		return int(n), nil
+	case float64:
+		return int(n), nil
+	case string:
+		parsed, err := strconv.Atoi(n)
+		if err != nil {
+			return 0, errors.Errorf("cannot parse %q as int", n)
+		}
+		return parsed, nil
+	default:
+		return 0, errors.Errorf("expected int or string, got %T", v)
+	}
 }
 
 // toFilters converts a resolved reference value into a []v1beta1.Filter. The

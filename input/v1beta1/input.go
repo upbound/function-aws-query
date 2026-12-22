@@ -93,10 +93,24 @@ type Input struct {
 	// +optional
 	SkipQueryWhenTargetHasData *bool `json:"skipQueryWhenTargetHasData,omitempty"`
 
+	// SkipQueryWhenTargetHasDataRef resolves the skipQueryWhenTargetHasData flag
+	// from a status./context./spec. field path. The resolved value must be a
+	// boolean or a string "true"/"false". Overrides SkipQueryWhenTargetHasData
+	// when set and the path resolves.
+	// +optional
+	SkipQueryWhenTargetHasDataRef *string `json:"skipQueryWhenTargetHasDataRef,omitempty"`
+
 	// QueryIntervalMinutes specifies the minimum interval between queries in
 	// minutes, to prevent throttling. Default is 0 (no interval limiting).
 	// +optional
 	QueryIntervalMinutes *int `json:"queryIntervalMinutes,omitempty"`
+
+	// QueryIntervalMinutesRef resolves QueryIntervalMinutes from a
+	// status./context./spec. field path. The resolved value must be an integer
+	// or a string parseable as an integer. Overrides QueryIntervalMinutes when
+	// set and the path resolves.
+	// +optional
+	QueryIntervalMinutesRef *string `json:"queryIntervalMinutesRef,omitempty"`
 
 	// Identity selects the authentication mechanism. Defaults to Secret.
 	// +optional
